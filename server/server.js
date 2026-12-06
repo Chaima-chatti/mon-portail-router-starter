@@ -2,6 +2,7 @@ import 'dotenv/config';
 
 import express from 'express';
 import cors from 'cors';
+import mongoose from 'mongoose';
 
 // Imports authentification JWT
 import authRoutes from './routes/authRoutes.js';
@@ -32,7 +33,7 @@ app.get('/api/health', (req, res) => {
   res.status(200).json({
     status: 'OK',
     database: process.env.MONGO_URI
-      ? 'memory-demo (MongoDB non configure)'
+      ? (mongoose.connection.readyState === 1 ? 'connected' : 'connecting')
       : 'memory-demo',
     uptimeSeconds: Math.floor(process.uptime())
   });
