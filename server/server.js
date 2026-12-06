@@ -1,16 +1,50 @@
+import 'dotenv/config';
+
 import express from 'express';
 import cors from 'cors';
 
+// Imports authentification JWT
+import authRoutes from './routes/authRoutes.js';
+import { protect } from './middleware/authMiddleware.js';
+
+// Import IA Gemini
+import aiRoutes from './routes/aiRoutes.js';
+
 const app = express();
-const PORT = 5000;
+const PORT = process.env.PORT || 5000;
 
-// 1. Autoriser les requetes cross-origin depuis le client React Vite (:5173)
-app.use(cors({ origin: ['http://localhost:5173', 'http://127.0.0.1:5173'] }));
+// 1. CORS dynamique : autorise localhost en dev + l'URL Vercel en production
+const allowedOrigins = (process.env.CORS_ORIGINS || 'http://localhost:5173,http://localhost:5175')
+  .split(',').map((o) => o.trim());
 
-// 2. Parser automatiquement le corps JSON des requetes POST
+app.use(cors({
+  origin: (origin, cb) => {
+    if (!origin || allowedOrigins.includes(origin)) return cb(null, true);
+    cb(new Error('Origine bloquee par CORS_ORIGINS'));
+  }
+}));
+
+// 2. Parser les requêtes JSON
 app.use(express.json());
 
-// Base d'articles initiale (simulant la collection MongoDB)
+// 3. Sonde de disponibilite verifiee par Render a chaque deploiement
+app.get('/api/health', (req, res) => {
+  res.status(200).json({
+    status: 'OK',
+    database: process.env.MONGO_URI
+      ? 'memory-demo (MongoDB non configure)'
+      : 'memory-demo',
+    uptimeSeconds: Math.floor(process.uptime())
+  });
+});
+
+// 4. Routeur d'authentification
+app.use('/api/auth', authRoutes);
+
+// 5. Routeur IA Gemini
+app.use('/api/ai', aiRoutes);
+
+// Base d'articles initiale
 let articles = [
   {
     id: 1,
@@ -42,45 +76,79 @@ let articles = [
   }
 ];
 
-// GET /api/articles : Retourne la liste complete
+// GET /api/articles
+// Route publique : consulter tous les articles
 app.get('/api/articles', (req, res) => {
   res.status(200).json(articles);
 });
 
-// GET /api/articles/:id : Retourne un article par son identifiant
+// GET /api/articles/:id
+// Route publique : consulter un article
 app.get('/api/articles/:id', (req, res) => {
   const id = parseInt(req.params.id, 10);
+
   const article = articles.find((a) => a.id === id);
+
   if (!article) {
-    return res.status(404).json({ message: 'Article introuvable sur le serveur.' });
+    return res.status(404).json({
+      message: 'Article introuvable sur le serveur.'
+    });
   }
+
   res.status(200).json(article);
 });
 
-// POST /api/articles : Ajoute un nouvel article
-app.post('/api/articles', (req, res) => {
-  const { titre, categorie, contenu, auteur } = req.body;
+// POST /api/articles
+// Route protégée : seul un utilisateur connecté peut créer
+app.post('/api/articles', protect, (req, res) => {
+  const { titre, categorie, contenu } = req.body;
+
   if (!titre || !contenu) {
-    return res.status(400).json({ message: 'Le titre et le contenu sont obligatoires.' });
+    return res.status(400).json({
+      message: 'Le titre et le contenu sont obligatoires.'
+    });
   }
+
   const nouvelArticle = {
     id: Date.now(),
     titre,
     categorie: categorie || 'Architecture',
-    auteur: auteur || 'Etudiant Polytechnique',
+
+    // L'auteur provient du JWT et non du formulaire
+    auteur: req.user.name,
+
     contenu
   };
+
   articles = [nouvelArticle, ...articles];
+
   res.status(201).json(nouvelArticle);
 });
 
-// DELETE /api/articles/:id : Supprime un article
-app.delete('/api/articles/:id', (req, res) => {
+// DELETE /api/articles/:id
+// Route protégée : seul un utilisateur connecté peut supprimer
+app.delete('/api/articles/:id', protect, (req, res) => {
   const id = parseInt(req.params.id, 10);
+
+  const articleExiste = articles.some((a) => a.id === id);
+
+  if (!articleExiste) {
+    return res.status(404).json({
+      message: 'Article introuvable.'
+    });
+  }
+
   articles = articles.filter((a) => a.id !== id);
-  res.status(200).json({ message: 'Article supprime avec succes.', id });
+
+  res.status(200).json({
+    message: 'Article supprime avec succes.',
+    id
+  });
 });
 
+// 4. Démarrage du serveur
 app.listen(PORT, () => {
-  console.log(`[API Express + CORS] Serveur actif sur http://localhost:${PORT}/api/articles`);
+  console.log(
+    `[API Express + JWT + CORS] Serveur actif sur http://localhost:${PORT}`
+  );
 });
